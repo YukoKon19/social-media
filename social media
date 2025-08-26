@@ -1,0 +1,301 @@
+import React, { useEffect, useRef, useState } from "react";
+
+// Prototype Z — single-file safe React app (JSX)
+// This version fixes parser errors like "Invalid left-hand side in prefix operation"
+// by avoiding ambiguous expressions and ensuring synchronous testability via refs.
+
+// ---------- Utilities ----------
+const uid = () => Math.random().toString(36).slice(2, 9);
+const now = () => new Date().toISOString();
+
+function timeAgo(iso) {
+  try {
+    const diff = (Date.now() - new Date(iso).getTime()) / 1000;
+    if (diff < 60) return `${Math.floor(diff)}s`;
+    if (diff < 3600) return `${Math.floor(diff / 60)}m`;
+    if (diff < 86400) return `${Math.floor(diff / 3600)}h`;
+    return `${Math.floor(diff / 86400)}d`;
+  } catch (e) {
+    return "unknown";
+  }
+}
+
+function useStoredState(key, initial) {
+  const [state, setState] = useState(() => {
+    try {
+      const raw = typeof window !== 'undefined' ? window.localStorage.getItem(key) : null;
+      return raw ? JSON.parse(raw) : (typeof initial === "function" ? initial() : initial);
+    } catch (e) {
+      return typeof initial === "function" ? initial() : initial;
+    }
+  });
+  useEffect(() => {
+    try { if (typeof window !== 'undefined') window.localStorage.setItem(key, JSON.stringify(state)); } catch (e) {}
+  }, [key, state]);
+  return [state, setState];
+}
+
+// ---------- UI building blocks ----------
+function Avatar({ user, size = 48 }) {
+  const src = (user && user.avatar) || `https://i.pravatar.cc/150?u=${encodeURIComponent((user && user.email) || (user && user.id) || Math.random())}`;
+  return (
+    <img src={src} alt={(user && user.name) || "avatar"} width={size} height={size} style={{ borderRadius: 9999, objectFit: 'cover' }} />
+  );
+}
+
+function IconButton({ label, onClick }) {
+  return (
+    <button onClick={onClick} style={{ padding: '6px 10px', borderRadius: 999, border: '1px solid #ddd', background: '#fff' }}>
+      {label}
+    </button>
+  );
+}
+
+function PostCard({ post }) {
+  return (
+    <div style={{ background: '#fff', padding: 12, borderRadius: 12, boxShadow: '0 1px 4px rgba(0,0,0,0.06)' }}>
+      <div style={{ display: 'flex', gap: 12 }}>
+        <Avatar user={post.author} size={48} />
+        <div style={{ flex: 1 }}>
+          <div style={{ fontWeight: 700 }}>{post.author.name} <span style={{ color: '#666', fontWeight: 400 }}>{post.author.handle}</span></div>
+          <div style={{ marginTop: 8, whiteSpace: 'pre-wrap' }}>{post.text}</div>
+          {post.image ? <img src={post.image} alt="post" style={{ width: '100%', maxHeight: 360, objectFit: 'cover', marginTop: 8, borderRadius: 8 }} /> : null}
+          <div style={{ marginTop: 8, color: '#666', fontSize: 12 }}>{timeAgo(post.createdAt)} ago</div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Composer({ me, onCreate }) {
+  const [text, setText] = useState('');
+  const [image, setImage] = useState('');
+
+  function handlePost() {
+    const safeText = (typeof text === 'string') ? text.trim() : '';
+    const safeImage = (typeof image === 'string') ? image.trim() : '';
+    if (!safeText && !safeImage) return;
+    const created = onCreate({ text: safeText, image: safeImage });
+    if (created) {
+      setText('');
+      setImage('');
+    }
+  }
+
+  return (
+    <div style={{ background: '#fff', padding: 12, borderRadius: 12 }}>
+      <div style={{ display: 'flex', gap: 8 }}>
+        <Avatar user={me} size={48} />
+        <div style={{ flex: 1 }}>
+          <textarea value={text} onChange={e => setText(e.target.value)} placeholder="What's happening?" rows={3} style={{ width: '100%', padding: 8, borderRadius: 8, resize: 'vertical' }} />
+          <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+            <input value={image} onChange={e => setImage(e.target.value)} placeholder="Image URL (optional)" style={{ flex: 1, padding: 8, borderRadius: 8 }} />
+            <IconButton label="Post" onClick={handlePost} />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function TestPanel({ tests }) {
+  return (
+    <div style={{ background: '#111827', color: '#fff', padding: 10, borderRadius: 8, fontFamily: 'monospace', fontSize: 12 }}>
+      <div style={{ fontWeight: 700, marginBottom: 6 }}>Tests</div>
+      {tests.map((t, i) => (
+        <div key={i} style={{ marginBottom: 6 }}>
+          <div><strong>{t.name}</strong>: {t.ok ? 'PASS' : 'FAIL'}</div>
+          {!t.ok && <div style={{ color: '#fca5a5' }}>{t.message}</div>}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// ---------- Root App (safe, ref-backed for immediate sync in tests) ----------
+export default function PrototypeZApp() {
+  const [theme, setThemeState] = useStoredState('pz_theme', 'light');
+  function toggleTheme() { setThemeState(prev => prev === 'dark' ? 'light' : 'dark'); }
+
+  useEffect(() => {
+    document.documentElement.style.background = theme === 'dark' ? '#071127' : '#f3f4f6';
+    document.documentElement.style.color = theme === 'dark' ? '#e6eef8' : '#111827';
+  }, [theme]);
+
+  // Users and me (state + ref wrapper to allow synchronous reads in tests)
+  const [users, setUsers] = useStoredState('pz_users', [
+    { id: 'u1', name: 'Aarav Shah', handle: '@aarav', avatar: 'https://i.pravatar.cc/100?img=12', email: 'aarav@example.com' },
+    { id: 'u2', name: 'Maya Iyer', handle: '@maya', avatar: 'https://i.pravatar.cc/100?img=32', email: 'maya@example.com' },
+  ]);
+
+  const [meState, _setMeState] = useStoredState('pz_me', null);
+  const meRef = useRef(meState);
+  useEffect(() => { meRef.current = meState; }, [meState]);
+  function setMe(val) { meRef.current = val; _setMeState(val); }
+  const themeRef = useRef(theme);
+  useEffect(() => { themeRef.current = theme; }, [theme]);
+
+  // Posts (state + ref wrapper)
+  const initialPosts = () => ([
+    { id: uid(), author: users[1], text: 'Welcome to Prototype Z — running in plain JS!', image: '', createdAt: now(), likes: [], comments: [] },
+    { id: uid(), author: users[0], text: 'Coffee + code ☕', image: 'https://images.unsplash.com/photo-1511920170033-f8396924c348?q=80&w=1200&auto=format&fit=crop', createdAt: now(), likes: [], comments: [] }
+  ]);
+
+  const [postsState, _setPostsState] = useStoredState('pz_posts', initialPosts);
+  const postsRef = useRef(postsState);
+  useEffect(() => { postsRef.current = postsState; }, [postsState]);
+  function setPostsSafe(updater) {
+    const next = (typeof updater === 'function') ? updater(postsRef.current.slice()) : updater;
+    postsRef.current = next;
+    _setPostsState(next);
+  }
+
+  const [notifications, setNotifications] = useStoredState('pz_notifications', []);
+
+  // Actions use refs for synchronous testability
+  function createPost({ text, image }) {
+    const currentMe = meRef.current;
+    if (!currentMe) { return null; }
+    const p = { id: uid(), author: { id: currentMe.id, name: currentMe.name, handle: currentMe.handle, avatar: currentMe.avatar }, text: String(text || ''), image: String(image || ''), createdAt: now(), likes: [], comments: [] };
+    setPostsSafe(prev => [p, ...prev]);
+    setNotifications(n => [{ id: uid(), title: `${currentMe.name} posted`, createdAt: now() }, ...n]);
+    return p;
+  }
+
+  function likePost(postId) {
+    const currentMe = meRef.current;
+    if (!currentMe) { return false; }
+    setPostsSafe(prev => prev.map(p => {
+      if (p.id !== postId) return p;
+      const already = Array.isArray(p.likes) && p.likes.indexOf(currentMe.id) !== -1;
+      const likes = already ? p.likes.filter(x => x !== currentMe.id) : [currentMe.id, ...(p.likes || [])];
+      return { ...p, likes };
+    }));
+    return true;
+  }
+
+  function commentPost(postId, text) {
+    const currentMe = meRef.current;
+    if (!currentMe) { return null; }
+    const c = { id: uid(), userId: currentMe.id, text: String(text || ''), createdAt: now() };
+    setPostsSafe(prev => prev.map(p => p.id === postId ? { ...p, comments: [...(p.comments || []), c] } : p));
+    setNotifications(n => [{ id: uid(), title: `${currentMe.name} commented`, createdAt: now() }, ...n]);
+    return c;
+  }
+
+  function signInMock() {
+    const email = window.prompt('Enter your email to sign in (dev only):');
+    if (!email) return;
+    const normalized = email.trim().toLowerCase();
+    const existing = users.find(u => u.email === normalized || u.id === normalized);
+    if (existing) { setMe(existing); setNotifications(n => [{ id: uid(), title: `Welcome back, ${existing.name}!`, createdAt: now() }, ...n]); return; }
+    const name = window.prompt('Choose a display name:', normalized.split('@')[0]) || normalized.split('@')[0];
+    let handle = window.prompt('Choose a short handle (no @):', name.replace(/\s+/g, '').toLowerCase()) || (`user${Math.floor(Math.random() * 1000)}`);
+    handle = `@${handle.replace(/[^a-zA-Z0-9_-]/g, '').toLowerCase()}`;
+    const newUser = { id: uid(), email: normalized, name, handle, avatar: `https://i.pravatar.cc/100?u=${encodeURIComponent(normalized)}` };
+    setUsers(prev => [newUser, ...prev]);
+    setMe(newUser);
+    setNotifications(n => [{ id: uid(), title: `Welcome to Prototype Z, ${name}!`, createdAt: now() }, ...n]);
+  }
+
+  function signOut() { setMe(null); }
+
+  // ---------- Tests (keep existing tests + add more) ----------
+  const [tests, setTests] = useState([]);
+  useEffect(() => {
+    const results = [];
+
+    // Test 1: uid uniqueness (1000 sample)
+    const ids = new Set();
+    let dup = false;
+    for (let i = 0; i < 1000; i++) { const id = uid(); if (ids.has(id)) { dup = true; break; } ids.add(id); }
+    results.push({ name: 'uid uniqueness (1000)', ok: !dup, message: dup ? 'duplicate id produced' : '' });
+
+    // Test 2: timeAgo returns a non-empty string
+    const tNow = timeAgo(now());
+    results.push({ name: 'timeAgo now returns short string', ok: typeof tNow === 'string' && tNow.length > 0, message: 'timeAgo did not return string' });
+
+    // Test 3: createPost returns post object when signed in
+    const fakeUser = { id: 'test-user', name: 'Tester', handle: '@tester', avatar: '' };
+    const originalMe = meRef.current;
+    setMe(fakeUser);
+    const created = createPost({ text: 'test-post', image: '' });
+    setMe(originalMe);
+    results.push({ name: 'createPost returns object', ok: created && typeof created.id === 'string', message: 'createPost failed to return post' });
+
+    // Test 4: createPost returns null when not signed in
+    const originalMe2 = meRef.current;
+    setMe(null);
+    const notCreated = createPost({ text: 'should not create', image: '' });
+    setMe(originalMe2);
+    results.push({ name: 'createPost unauth returns null', ok: notCreated === null, message: 'createPost did not return null when unauthenticated' });
+
+    // Test 5: like toggles likes count
+    setMe(fakeUser);
+    const p = createPost({ text: 'like test', image: '' });
+    const beforeLikes = (p && p.likes && p.likes.length) || 0;
+    likePost(p.id);
+    const afterLike = (postsRef.current.find(x => x.id === p.id).likes || []).length;
+    likePost(p.id);
+    const afterUnlike = (postsRef.current.find(x => x.id === p.id).likes || []).length;
+    results.push({ name: 'like toggles', ok: afterLike === beforeLikes + 1 && afterUnlike === beforeLikes, message: `like toggle failed (before ${beforeLikes} after ${afterLike} afterUn ${afterUnlike})` });
+
+    // Test 6: commenting adds a comment
+    setMe(fakeUser);
+    const p2 = createPost({ text: 'comment test', image: '' });
+    commentPost(p2.id, 'hello');
+    const cLen = (postsRef.current.find(x => x.id === p2.id).comments || []).length;
+    results.push({ name: 'comment adds', ok: cLen === 1, message: `expected 1 comment, got ${cLen}` });
+
+    setTests(results);
+  }, []);
+
+  // ---------- UI ----------
+  const me = meRef.current;
+
+  return (
+    <div style={{ fontFamily: 'Inter, system-ui, sans-serif', padding: 20, minHeight: '100vh', background: theme === 'dark' ? '#071127' : '#f3f4f6' }}>
+      <div style={{ maxWidth: 1000, margin: '0 auto', display: 'grid', gridTemplateColumns: '1fr 320px', gap: 20 }}>
+        <div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+            <h2 style={{ margin: 0 }}>Prototype Z</h2>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <button onClick={toggleTheme}>{theme === 'dark' ? 'Light' : 'Dark'}</button>
+              {!me ? <button onClick={signInMock}>Sign in (dev)</button> : <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}><Avatar user={me} size={28} /><button onClick={signOut}>Sign out</button></div>}
+            </div>
+          </div>
+
+          <div style={{ marginBottom: 12 }}>
+            <Composer me={me || { name: 'Guest', handle: '@guest' }} onCreate={createPost} />
+          </div>
+
+          <div style={{ display: 'grid', gap: 12 }}>
+            {postsRef.current.map(p => (
+              <div key={p.id}>
+                <PostCard post={p} />
+                <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+                  <button onClick={() => likePost(p.id)} style={{ padding: '6px 10px' }}>Like ({(p.likes || []).length})</button>
+                  <button onClick={() => { const t = window.prompt('Comment'); if (t) commentPost(p.id, t); }} style={{ padding: '6px 10px' }}>Comment ({(p.comments || []).length})</button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <aside style={{ position: 'sticky', top: 20 }}>
+          <div style={{ marginBottom: 12 }}>
+            <TestPanel tests={tests} />
+          </div>
+
+          <div style={{ background: '#fff', padding: 12, borderRadius: 12, boxShadow: '0 1px 4px rgba(0,0,0,0.06)' }}>
+            <h4 style={{ marginTop: 0 }}>Notifications</h4>
+            {notifications.length === 0 ? <div style={{ color: '#666' }}>You're all caught up.</div> : notifications.map(n => <div key={n.id} style={{ marginBottom: 8 }}>{n.title} · <span style={{ color: '#888' }}>{timeAgo(n.createdAt)} ago</span></div>)}
+          </div>
+
+        </aside>
+      </div>
+
+      <footer style={{ textAlign: 'center', marginTop: 40, color: '#666' }}>Prototype Z — local demo (replace with real OAuth + backend for production)</footer>
+    </div>
+  );
+}
